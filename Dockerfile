@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+ARG APP_VERSION=1.0
+ENV APP_VERSION=${APP_VERSION}
+ENV PORT=8080
+WORKDIR /app
+COPY app/ ./app/
+EXPOSE 8080
+USER 10001
+CMD ["python", "app/main.py"]

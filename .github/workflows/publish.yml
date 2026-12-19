@@ -1,0 +1,73 @@
+name: Tarea 3 - Probar y publicar imágenes Docker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build_test_publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ejecutar pruebas unitarias
+        run: |
+          python -m compileall -q app tests
+          python -m unittest discover -s tests -v
+
+      - name: Construir versiones 1.0 y 2.0
+        run: |
+          docker build --build-arg APP_VERSION=1.0 -t portal-pedidos:1.0 .
+          docker build --build-arg APP_VERSION=2.0 -t portal-pedidos:2.0 .
+
+      - name: Comprobar comportamiento de ambas imágenes
+        run: |
+          set -e
+          docker run -d --rm --name portal-v1 -p 18081:8080 portal-pedidos:1.0
+          docker run -d --rm --name portal-v2 -p 18082:8080 portal-pedidos:2.0
+          for i in {1..20}; do
+            curl -fsS http://127.0.0.1:18081/salud >/dev/null && break || sleep 1
+          done
+          python - <<'PY'
+          import json, time, urllib.request
+          checks = [(18081, 10), (18082, 20)]
+          for port, expected in checks:
+              with urllib.request.urlopen(f"http://127.0.0.1:{port}/pedidos/limite") as r:
+                  body = json.load(r)
+              assert body["limite"] == expected, body
+              print(f"Puerto {port}: límite {body['limite']} correcto")
+          PY
+          docker stop portal-v1 portal-v2
+
+      - name: Iniciar sesión en GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar las mismas imágenes que se probaron
+        id: push
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/portal-pedidos
+        run: |
+          IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+          docker tag portal-pedidos:1.0 "$IMAGE:1.0"
+          docker tag portal-pedidos:2.0 "$IMAGE:2.0"
+          docker push "$IMAGE:1.0"
+          docker push "$IMAGE:2.0"
+          D1="$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:1.0" 2>/dev/null || true)"
+          D2="$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:2.0" 2>/dev/null || true)"
+          printf 'Imagen 1.0: %s\nImagen 2.0: %s\n' "$D1" "$D2" | tee image-digests.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-digests
+          path: image-digests.txt
+          if-no-files-found: error
